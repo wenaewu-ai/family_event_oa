@@ -1,0 +1,16 @@
+// 家族記帳 LINE OA：Cloudflare Worker + D1。部署由 .github/workflows/deploy.yml 在 main 更新時執行。
+{
+  "name": "family-event-oa",
+  "account_id": "cd7107e527a2d065a4f69222645b1bbc",
+  "compatibility_date": "2026-12-01",
+  "main": "src/worker.js",
+  // 資料庫結構在 src/schema.sql。
+  "d1_databases": [{ "binding": "DB", "database_name": "family_event_oa", "database_id": "b600e023-aaf8-4dbf-88c3-2836f6b90f2e" }],
+  // 自訂網域：第一次部署時 Cloudflare 會自動建立 DNS 紀錄與憑證。LINE 的 Webhook URL 是 https://family.incheng.studio/webhook
+  "routes": [{ "pattern": "family.incheng.studio", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  // 在 Cloudflare 後台看得到執行紀錄（事件處理失敗、推播失敗會記在這裡）。
+  "observability": { "enabled": true }
+  // 密鑰不寫在這裡：LINE_CHANNEL_ACCESS_TOKEN、LINE_CHANNEL_SECRET、SETUP_CODE 由 workflow 從 GitHub environment 帶入。
+}

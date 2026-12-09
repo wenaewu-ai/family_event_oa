@@ -1,156 +1,113 @@
 # 部署指南
 
-## 部署架構
+## 架構
 
 ```
 LINE App  →  LINE Platform  →  Webhook (HTTPS)
                                     ↓
-                            Google Cloud Run
-                            (本 Flask 後端)
+                     Cloudflare Worker（src/worker.js）
+                     https://family.incheng.studio
                                     ↓
-                            Google Sheets API
-                                    ↓
-                            Google Sheets 試算表
+                     Cloudflare D1（資料庫 family_event_oa）
 ```
+
+不再使用 Google Cloud Run 與 Google Sheets。原本在試算表做的事（分配家庭單位、設管理員、看報表）改在報表頁做：在 LINE 的一對一聊天室點選單的「查看報表」，機器人會回一條個人連結。
+
+| 路徑 | 用途 |
+|------|------|
+| `POST /webhook` | LINE Webhook（驗證 `X-Line-Signature`） |
+| `GET /health` | 健康檢查 |
+| `GET /r?t=…` | 個人連結，換成登入 cookie 後導向 `/report` |
+| `GET /report` | 報表頁；管理員另有成員管理、設定、匯出 |
+| `/api/*` | 報表頁使用的 API |
+
+程式在 `src/`：`bot.js`（選單、卡片按鈕、多步驟輸入）、`flex.js`（卡片）、`db.js`（資料層）、`web.js` 與 `page.js`（報表頁）、`auth.js`（個人連結與登入）、`line.js`（LINE API）。資料表結構在 `src/schema.sql`。
 
 ---
 
-## 前置準備（一次性設定）
+## 第一次上線
 
-### 步驟 1：建立 LINE Official Account
+### 1. 在 GitHub 設定密鑰
 
-1. 前往 [LINE Developers Console](https://developers.line.biz/)
-2. 建立新的 Provider → 建立 Messaging API Channel
-3. 記錄以下資訊：
-   - **Channel Secret**（Basic settings 頁面）
-   - **Channel Access Token**（Messaging API 頁面 → 長效 Token）
-4. 關閉「自動回覆訊息」與「加入好友的歡迎訊息」
+Repo → Settings → Environments → 建立 `CLOUDFLARE`，加入四個 secret：
 
-### 步驟 2：建立 Google Sheets
+| 名稱 | 內容 |
+|------|------|
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token（「Edit Cloudflare Workers」範本即可） |
+| `LINE_CHANNEL_ACCESS_TOKEN` | LINE Developers → Messaging API → Channel access token（長效） |
+| `LINE_CHANNEL_SECRET` | LINE Developers → Basic settings → Channel secret |
+| `SETUP_CODE` | 自己訂一組不好猜的字串，只用來認領第一位管理員 |
 
-1. 開啟已準備好的 `family_line_oa_template.xlsx`
-2. 上傳至 Google Drive → 轉換為 Google Sheets 格式
-3. 記錄試算表網址中的 **Spreadsheet ID**
-   ```
-   https://docs.google.com/spreadsheets/d/【這段就是 ID】/edit
-   ```
+少了任何一個，部署會失敗。
 
-### 步驟 3：建立 Google Service Account
+### 2. 部署
 
-1. 前往 [Google Cloud Console](https://console.cloud.google.com/)
-2. 建立新專案（或使用現有）
-3. 啟用 **Google Sheets API** 與 **Google Drive API**
-4. 建立 Service Account：IAM 與管理員 → 服務帳戶 → 建立
-5. 下載金鑰（JSON 格式），即 `credentials.json`
-6. **將 Service Account 的 Email 加入 Google Sheets 編輯者**
-   - 開啟試算表 → 共用 → 貼上 Service Account email → 設為「編輯者」
+PR 合併進 `main` 後，`.github/workflows/deploy.yml` 會跑測試並部署。第一次部署時 Cloudflare 會自動建立 `family.incheng.studio` 的 DNS 紀錄與憑證。
 
----
-
-## 部署至 Google Cloud Run（推薦）
-
-### 步驟 4：安裝 Google Cloud SDK
+D1 資料庫與資料表已經建好（設定在 `wrangler.jsonc`）。之後若改了 `src/schema.sql`，要自己套用：
 
 ```bash
-# macOS
-brew install --cask google-cloud-sdk
-
-# 登入
-gcloud auth login
-gcloud config set project YOUR_PROJECT_ID
+npx wrangler d1 execute family_event_oa --remote --file src/schema.sql
 ```
 
-### 步驟 5：部署
+### 3. 把 LINE 的 Webhook 指過來
+
+LINE Developers → Messaging API → Webhook settings：
+
+- Webhook URL：`https://family.incheng.studio/webhook`
+- 按「Verify」確認成功，並開啟「Use webhook」
+- 「自動回覆訊息」與「加入好友的歡迎訊息」保持關閉
+
+改完這一步，舊的 Cloud Run 服務就不再收到訊息。
+
+### 4. 更新圖文選單
+
+舊選單的「查看報表」是直接開 Google Sheets，要換成新的：
 
 ```bash
-cd line_oa_backend
-
-# 建立 & 部署（第一次）
-gcloud run deploy family-line-oa \
-  --source . \
-  --region asia-east1 \
-  --allow-unauthenticated \
-  --set-env-vars="LINE_CHANNEL_ACCESS_TOKEN=你的Token" \
-  --set-env-vars="LINE_CHANNEL_SECRET=你的Secret" \
-  --set-env-vars="GOOGLE_SPREADSHEET_ID=你的試算表ID" \
-  --set-env-vars="GOOGLE_SPREADSHEET_URL=https://docs.google.com/spreadsheets/d/你的ID/edit" \
-  --set-env-vars="ALLOWED_GROUP_ID=群組ID" \
-  --set-env-vars="GOOGLE_CREDENTIALS_JSON=$(cat credentials.json | tr -d '\n')"
-```
-
-部署完成後，取得服務網址：
-```
-https://family-line-oa-xxxxxxxxxx-de.a.run.app
-```
-
-### 步驟 6：設定 LINE Webhook
-
-1. 回到 LINE Developers Console
-2. Messaging API → Webhook settings
-3. Webhook URL 填入：`https://family-line-oa-xxxxxxxxxx-de.a.run.app/webhook`
-4. 點擊「Verify」確認連線成功
-
-### 步驟 7：設定 RichMenu
-
-```bash
-# 先準備 2500x843 px 的 PNG 圖片，命名為 richmenu_image.png
-# 圖片建議分四格，標示：💰公積金 / 📋活動費用 / 👤我的紀錄 / 📊查看報表
-
 export LINE_CHANNEL_ACCESS_TOKEN=你的Token
-export GOOGLE_SPREADSHEET_URL=https://docs.google.com/spreadsheets/d/你的ID/edit
-python setup_richmenu.py
+node tools/richmenu.mjs --replace
 ```
 
-### 步驟 8：取得群組 ID
+沒有準備圖片時會沿用目前選單的圖。要換圖就給路徑：`node tools/richmenu.mjs 新圖.png --replace`（2500x843，PNG 或 JPEG）。
 
-1. 將 Bot 加入家族 LINE 群組
-2. 任意在群組傳訊息
-3. 查看 Cloud Run Log（gcloud run logs read）
-4. 找到 `group_id` 欄位，格式為 `Cxxxxxxxxxx`
-5. 更新環境變數：
-   ```bash
-   gcloud run services update family-line-oa \
-     --region asia-east1 \
-     --set-env-vars="ALLOWED_GROUP_ID=Cxxxxxxxxxx"
-   ```
+### 5. 認領管理員、設定成員
+
+1. 在與機器人的**一對一**聊天室輸入：`認領管理員 你的SETUP_CODE`（只有還沒有任何管理員時有效）。
+2. 輸入「報表」或點選單的「查看報表」，開啟連結。
+3. 在「成員」分頁替自己和家人填家庭單位。家人加機器人好友、或在群組裡按過任何按鈕之後，就會出現在清單裡。
+4. 在「設定」分頁填公積金期初餘額與家族群組 ID。把機器人加進群組時，它會把群組 ID 說出來。
+
+### 6. 關掉 GCP
+
+確認新系統運作正常後，可以刪除 Cloud Run 服務 `family-line-oa` 與 Service Account，並停止共用試算表。
 
 ---
 
-## 本地開發測試
+## 本機開發
 
 ```bash
-# 安裝依賴
-pip install -r requirements.txt
+node --test                      # 測試（需要 Node 22.5 以上，用 node:sqlite 模擬 D1）
 
-# 複製環境變數範本
-cp .env.example .env
-# 編輯 .env 填入實際值
-
-# 啟動本地伺服器
-flask run --port 8080
-
-# 使用 ngrok 建立公開 HTTPS tunnel（測試用）
-ngrok http 8080
-# 將 ngrok 網址設為 LINE Webhook URL
+# 本機跑 Worker
+printf 'LINE_CHANNEL_SECRET=...\nLINE_CHANNEL_ACCESS_TOKEN=...\nSETUP_CODE=...\n' > .dev.vars
+npx wrangler d1 execute family_event_oa --local --file src/schema.sql
+npx wrangler dev --local
 ```
+
+本機是 http，登入 cookie（`Secure`）瀏覽器不會帶，報表頁要在正式網址上看。
 
 ---
 
-## 更新部署
+## 備份
 
-```bash
-# 之後只需重新 deploy
-gcloud run deploy family-line-oa --source . --region asia-east1
-```
+- D1 有 Time Travel，可以還原到過去某個時間點（免費方案保留 7 天，付費方案 30 天）：`npx wrangler d1 time-travel restore family_event_oa --timestamp=...`
+- 管理員可在報表頁「設定」分頁匯出四張表的 CSV。
 
----
-
-## 費用估算
+## 費用
 
 | 服務 | 免費額度 | 家族使用量 |
 |------|---------|---------|
-| Cloud Run | 每月 200 萬次請求、180,000 vCPU 秒 | 遠低於免費額度 |
-| Google Sheets API | 每天 300 次讀寫/秒 | 遠低於限制 |
-| LINE Messaging API | 每月 200 則推播（免費方案） | 需注意推播次數 |
-
-> 💡 家族規模（10-30人）幾乎不會產生任何費用。
+| Cloudflare Workers | 每天 10 萬次請求 | 遠低於免費額度 |
+| Cloudflare D1 | 每天 500 萬列讀取、10 萬列寫入，5 GB | 遠低於免費額度 |
+| LINE Messaging API | 每月 200 則推播（免費方案） | 收支與結清通知會用到推播，需注意次數 |
