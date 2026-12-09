@@ -1,9 +1,8 @@
 .env
 .env.*
-credentials.json
-__pycache__/
-*.pyc
-*.pyo
+.dev.vars
+.wrangler/
+node_modules/
 .DS_Store
 *.png
 *.png:Zone.Identifier
